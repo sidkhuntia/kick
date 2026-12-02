@@ -1,26 +1,14 @@
-# Application Manager Changelog
+# Kick Changelog
 
-## [Initial Release] - {PR_MERGE_DATE}
+## 2026-12-03
 
-### Features
-- View all running GUI applications on macOS
-- Multi-select applications with spacebar
-- Quit multiple selected applications at once
-- Smart filtering to prevent quitting system applications
-- Fast performance with parallel processing and caching
-- Full keyboard navigation support
-- Web app and PWA support with intelligent window handling
-- Accessibility permissions handling with helpful error messages
+- Quit with `↵`: it quits the highlighted app, or the whole selection
+- New: **Quit All Except Selected**, **Hide**, **Force Quit**, **Show in Finder**, **Copy Bundle ID**
+- Quits are now normal quits, so apps ask about unsaved work instead of saving automatically
+- Preference to turn off the confirmation for multi-app quits
+- Faster: apps quit in parallel, no shell calls, no list flicker while loading
+- Raycast itself is never listed
 
-### Keyboard Shortcuts
-- `Space` - Select/deselect individual app
-- `⌘ + Enter` - Quit selected apps
-- `⌘ + S` - Select all apps
-- `⌘ + Shift + S` - Deselect all apps
-- `⌘ + R` - Refresh the application list
+## 2025-06-10
 
-### Safety Features
-- Confirmation dialog before quitting multiple applications
-- System application protection (Finder, Dock, System UI Server, etc.)
-- Graceful error handling with user-friendly messages
-- Intelligent browser window management for web applications
+- First release: list running apps, multi-select, quit the selection

@@ -1,62 +1,46 @@
-# Application Manager
+# Kick
 
-A Raycast extension for efficiently managing running GUI applications on macOS. Quickly view, select, and quit multiple applications with an intuitive interface.
+A Raycast extension that quits running Mac apps fast. Select several, quit everything except a few, hide an app, or force quit one that hangs.
 
-## Features
+![Kick listing running apps](metadata/kick-1.png)
 
-- **View Running Applications**: See all visible GUI applications currently running on your Mac
-- **Multi-Selection**: Select multiple applications using the spacebar
-- **Bulk Actions**: Quit multiple selected applications at once
-- **Smart Filtering**: Automatically filters out system applications for safety
-- **Fast Performance**: Optimized with parallel processing and intelligent caching
-- **Keyboard Shortcuts**: Full keyboard navigation support
+## Use it
 
-## Usage
+Open Raycast and run **Manage Running Apps**.
 
-### Basic Operations
-1. **Open the extension** from Raycast
-2. **Browse applications** - All running GUI applications will be listed
-3. **Select apps** - Press `Space` to select/deselect individual applications
-4. **Quit selected apps** - Press `⌘ + Enter` to quit all selected applications
+| Key | Does |
+| --- | --- |
+| `↵` | Quit the highlighted app, or every selected app if you have selected some |
+| `Space` | Select or deselect the highlighted app |
+| `⌘⇧↵` | Quit everything **except** the selected apps (or except the highlighted one) |
+| `⌘A` / `⌘⇧A` | Select all / clear the selection |
+| `⌘H` | Hide the app |
+| `⌘⌥Q` | Force quit (unsaved changes are lost, always asks first) |
+| `⌘R` | Refresh the list |
 
-### Keyboard Shortcuts
-- `Space` - Select/deselect individual app
-- `⌘ + Enter` - Quit selected apps
-- `⌘ + S` - Select all apps
-- `⌘ + Shift + S` - Deselect all apps
-- `⌘ + R` - Refresh the application list
+The list is sorted by name and filters as you type, by app name or bundle ID.
 
-### Safety Features
-- **Confirmation Dialog**: Confirms before quitting multiple applications
-- **System App Protection**: Prevents quitting essential system applications
-- **Error Handling**: Graceful error handling with helpful messages
-- **Web App Support**: Intelligent handling of browser windows and PWAs
+## Safe by default
 
-## Requirements
+- **A normal quit.** Apps with unsaved work still ask whether to save, like `⌘Q` does. Kick never saves or discards for you except on force quit.
+- **Protected apps.** Finder, Dock, Control Center, the menu bar and Raycast never appear in the list.
+- **Confirmation** before quitting several apps at once and before any force quit. Turn the first off in the extension preferences.
 
-- macOS (tested on macOS 14+)
-- Raycast app
-- **Accessibility Permissions**: Required for the extension to detect and quit applications
+## Permissions
 
-### Setting Up Accessibility Permissions
+Kick asks macOS for permission to control System Events. If the list is empty or shows an error, open **System Settings → Privacy & Security → Automation** (and **Accessibility**) and allow Raycast.
 
-If you encounter permission errors:
+## Develop
 
-1. Open **System Preferences** → **Privacy & Security** → **Accessibility**
-2. Add **Raycast** to the list of allowed applications
-3. Restart Raycast if needed
+```sh
+npm install
+npm run dev     # opens it in Raycast
+npm run lint
+npm run build
+```
 
-## Development
-
-This extension is built with:
-- TypeScript
-- Raycast API
-- AppleScript for system integration
-
-## Contributing
-
-Contributions are welcome! Please ensure any changes follow the established code style and include appropriate tests.
+TypeScript, the Raycast API and a little AppleScript. Bundle IDs are checked before they are placed in a script.
 
 ## License
 
-MIT License - see the license file for details.
+MIT

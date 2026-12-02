@@ -1,354 +1,263 @@
 import {
-  ActionPanel,
   Action,
+  ActionPanel,
+  Alert,
+  Application,
   Icon,
+  Keyboard,
   List,
-  showToast,
   Toast,
   confirmAlert,
-  Alert,
   getApplications,
-  Application,
+  getPreferenceValues,
+  showToast,
 } from "@raycast/api";
-import { showFailureToast, useCachedPromise, runAppleScript } from "@raycast/utils";
-import { execSync } from "child_process";
-import { useState } from "react";
+import { runAppleScript, useCachedPromise } from "@raycast/utils";
+import { useMemo, useState } from "react";
 
-interface App {
+interface RunningApp {
   name: string;
   bundleId: string;
   path: string;
-  uniqueId: string;
-  windowId?: number;
-  isWebApp?: boolean;
-  windowTitle?: string;
 }
 
-const preferredAppsNames = {
-  "com.google.Chrome": "Google Chrome",
-  "com.apple.Safari": "Safari",
-  "com.microsoft.Edge": "Microsoft Edge",
-  "com.google.Chrome.app": "Google Chrome",
-  "com.microsoft.VSCode": "Visual Studio Code",
-  "com.microsoft.VSCodeInsiders": "Visual Studio Code Insiders",
-  "com.microsoft.VSCode.app": "Visual Studio Code",
-  "com.microsoft.VSCodeInsiders.app": "Visual Studio Code Insiders",
-  "com.microsoft.VSCode.app.nightly": "Visual Studio Code Nightly",
-  "com.microsoft.VSCodeInsiders.app.nightly": "Visual Studio Code Insiders Nightly",
-  "com.microsoft.VSCode.app.insiders": "Visual Studio Code Insiders",
-};
+interface Preferences {
+  confirmQuit: boolean;
+}
 
-// Simple cache to prevent duplicate calls in development
-let appCache: { data: App[]; timestamp: number } | null = null;
-const CACHE_DURATION = 5000; // 5 seconds
+// Never offered for quitting: quitting these breaks the desktop or Raycast itself.
+const PROTECTED = new Set([
+  "com.apple.finder",
+  "com.apple.dock",
+  "com.apple.systemuiserver",
+  "com.apple.WindowManager",
+  "com.apple.controlcenter",
+  "com.raycast.macos",
+]);
 
-async function fetchApps(): Promise<App[]> {
-  // Check cache first to prevent duplicate calls in React strict mode
-  if (appCache && Date.now() - appCache.timestamp < CACHE_DURATION) {
-    return appCache.data;
-  }
+const LIST_SCRIPT = `
+tell application "System Events"
+  set ids to bundle identifier of every process whose background only is false
+end tell
+set AppleScript's text item delimiters to linefeed
+return ids as text
+`;
+
+async function fetchRunningApps(): Promise<RunningApp[]> {
   try {
-    // Run both operations in parallel for better performance
-    const [installedAppsResult, runningProcessesResult] = await Promise.all([
-      // Get all installed applications from Raycast API
-      getApplications(),
+    const [installed, output] = await Promise.all([getApplications(), runAppleScript(LIST_SCRIPT)]);
+    const byId = new Map<string, Application>();
+    for (const app of installed) if (app.bundleId) byId.set(app.bundleId, app);
 
-      // Get running processes with their bundle IDs (optimized AppleScript)
-      runAppleScript(
-        `
-        tell application "System Events"
-          set appList to {}
-          repeat with proc in (every process whose background only is false)  
-            try
-              set procBundle to bundle identifier of proc
-              if procBundle is not missing value and procBundle is not "" then
-                set end of appList to procBundle
-              end if
-            end try
-          end repeat
-          return appList
-        end tell
-      `,
-      ),
-    ]);
-
-    // Create a map of bundle IDs to applications for quick lookup
-    const appMap = new Map<string, Application>();
-    installedAppsResult.forEach((app) => {
-      if (app.bundleId) {
-        appMap.set(app.bundleId, app);
-      }
-    });
-
-    const runningBundleIds = runningProcessesResult
-      .trim()
-      .split(", ")
-      .map((id) => id.trim())
-      .filter((id) => id && id !== "");
-
-    const apps: App[] = [];
-    let uniqueCounter = 0;
-
-    // Process each running bundle ID
-    for (const bundleId of runningBundleIds) {
-      if (!bundleId) continue;
-
-      const installedApp = appMap.get(bundleId);
-
-      // Regular app - use information from getApplications
-      if (installedApp) {
-        apps.push({
-          name: preferredAppsNames[bundleId as keyof typeof preferredAppsNames] || installedApp.name,
-          bundleId: bundleId,
-          path: installedApp.path,
-          uniqueId: `${bundleId}_${uniqueCounter++}`,
-          isWebApp: false,
-        });
-      }
+    const seen = new Set<string>();
+    const apps: RunningApp[] = [];
+    for (const raw of output.split("\n")) {
+      const bundleId = raw.trim();
+      if (!bundleId || seen.has(bundleId) || PROTECTED.has(bundleId)) continue;
+      const app = byId.get(bundleId);
+      if (!app) continue;
+      seen.add(bundleId);
+      apps.push({ name: app.name, bundleId, path: app.path });
     }
-
-    // Filter out system apps for safety
-    const systemApps = [
-      "com.apple.finder",
-      "com.apple.dock",
-      "com.apple.systemuiserver",
-      "com.apple.WindowManager",
-      "com.apple.controlcenter",
-    ];
-
-    const filteredApps = apps.filter((app) => !systemApps.includes(app.bundleId));
-
-    // Cache the results
-    appCache = {
-      data: filteredApps,
-      timestamp: Date.now(),
-    };
-
-    return filteredApps;
+    return apps.sort((a, b) => a.name.localeCompare(b.name));
   } catch {
-    throw new Error("Failed to fetch running applications. Please ensure accessibility permissions are granted.");
+    throw new Error(
+      "Could not list running apps. Allow Raycast under System Settings → Privacy & Security → Automation and Accessibility.",
+    );
   }
 }
 
-async function quitApp(app: App): Promise<void> {
-  try {
-    if (app.isWebApp && app.windowId) {
-      // Close specific window for web apps
-      const titleToMatch = app.windowTitle || app.name;
-      const script = `
-        tell application "System Events"
-          set proc to first process whose bundle identifier is "${app.bundleId}"
-          try
-            set targetWindow to first window of proc whose id is ${app.windowId}
-            click button 1 of targetWindow
-          on error
-            -- Fallback to closing any window with matching title
-            try
-              set targetWindow to first window of proc whose name contains "${titleToMatch.replace(/"/g, '\\"')}"
-              click button 1 of targetWindow
-            on error
-              -- Final fallback - quit the entire app if no other windows
-              tell application id "${app.bundleId}" to quit saving yes
-            end try
-          end try
-        end tell
-      `;
-      execSync(`osascript -e '${script.replace(/'/g, "\\'")}'`, { timeout: 5000 });
-    } else {
-      // Quit entire app for regular apps
-      const script = `tell application id "${app.bundleId}" to quit saving yes`;
-      execSync(`osascript -e '${script}'`, { timeout: 5000 });
-    }
-  } catch (error) {
-    console.error(`Failed to quit app ${app.bundleId}:`, error);
-    throw error;
-  }
+// A bundle id is interpolated into AppleScript, so refuse anything that is not one.
+function safeId(bundleId: string): string {
+  if (!/^[A-Za-z0-9.\-_]+$/.test(bundleId)) throw new Error(`Unexpected bundle identifier: ${bundleId}`);
+  return bundleId;
 }
+
+// A normal quit: apps with unsaved work still ask before closing.
+async function quitApp(app: RunningApp): Promise<void> {
+  await runAppleScript(`tell application id "${safeId(app.bundleId)}" to quit`);
+}
+
+async function hideApp(app: RunningApp): Promise<void> {
+  await runAppleScript(
+    `tell application "System Events" to set visible of (first process whose bundle identifier is "${safeId(app.bundleId)}") to false`,
+  );
+}
+
+async function forceQuitApp(app: RunningApp): Promise<void> {
+  await runAppleScript(
+    `tell application "System Events" to set pid to unix id of (first process whose bundle identifier is "${safeId(app.bundleId)}")
+do shell script "kill -9 " & pid`,
+  );
+}
+
+const plural = (n: number) => `${n} app${n === 1 ? "" : "s"}`;
 
 export default function Command() {
+  const { confirmQuit } = getPreferenceValues<Preferences>();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const {
     data: apps = [],
     error,
     isLoading,
     revalidate,
-  } = useCachedPromise(fetchApps, [], {
-    initialData: [],
-    keepPreviousData: true,
-  });
-  const toggleSelection = (uniqueId: string) => {
+  } = useCachedPromise(fetchRunningApps, [], { keepPreviousData: true });
+
+  const byId = useMemo(() => new Map(apps.map((a) => [a.bundleId, a])), [apps]);
+  const selectedApps = useMemo(
+    () => [...selected].map((id) => byId.get(id)).filter((a): a is RunningApp => !!a),
+    [selected, byId],
+  );
+
+  const toggle = (id: string) =>
     setSelected((prev) => {
-      const newSelected = new Set(prev);
-      if (newSelected.has(uniqueId)) {
-        newSelected.delete(uniqueId);
-      } else {
-        newSelected.add(uniqueId);
-      }
-      return newSelected;
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
     });
-  };
 
-  const quitSelectedApps = async () => {
-    if (selected.size === 0) {
-      await showFailureToast("No apps selected", { title: "Please select apps to quit first" });
-      return;
+  async function quitMany(targets: RunningApp[], verb: string, action: (app: RunningApp) => Promise<void>) {
+    if (targets.length === 0) return;
+    if (confirmQuit && (targets.length > 1 || verb === "Force quit")) {
+      const names = targets.map((a) => a.name).join(", ");
+      const ok = await confirmAlert({
+        title: `${verb} ${plural(targets.length)}?`,
+        message: verb === "Force quit" ? `Unsaved changes will be lost: ${names}` : names,
+        primaryAction: { title: verb, style: Alert.ActionStyle.Destructive },
+      });
+      if (!ok) return;
     }
 
-    const selectedApps = apps.filter((app) => selected.has(app.uniqueId));
-    const appNames = selectedApps.map((app) => app.name).join(", ");
-
-    const confirmed = await confirmAlert({
-      title: `Quit ${selected.size} app${selected.size > 1 ? "s" : ""}?`,
-      message: `Are you sure you want to quit: ${appNames}`,
-      primaryAction: {
-        title: "Quit Apps",
-        style: Alert.ActionStyle.Destructive,
-      },
-    });
-
-    if (!confirmed) return;
-
-    const toast = await showToast({
-      style: Toast.Style.Animated,
-      title: "Quitting apps...",
-    });
-
-    let successCount = 0;
-    const errors: string[] = [];
-
-    for (const app of selectedApps) {
-      try {
-        await quitApp(app);
-        successCount++;
-      } catch {
-        errors.push(app.name);
-      }
-    }
+    const toast = await showToast({ style: Toast.Style.Animated, title: `${verb} ${plural(targets.length)}…` });
+    const failed: string[] = [];
+    await Promise.all(
+      targets.map((app) =>
+        action(app).catch(() => {
+          failed.push(app.name);
+        }),
+      ),
+    );
 
     setSelected(new Set());
-    // Clear cache before revalidating for fresh data
-    appCache = null;
+    // Apps take a moment to exit; give them one before reading the list again.
+    await new Promise((r) => setTimeout(r, 400));
     await revalidate();
 
-    if (errors.length === 0) {
+    if (failed.length === 0) {
       toast.style = Toast.Style.Success;
-      toast.title = `Successfully quit ${successCount} app${successCount > 1 ? "s" : ""}`;
+      toast.title = `${verb === "Quit" ? "Quit" : verb} ${plural(targets.length)}`;
     } else {
       toast.style = Toast.Style.Failure;
-      toast.title = `Quit ${successCount} apps, ${errors.length} failed`;
-      toast.message = `Failed to quit: ${errors.join(", ")}`;
+      toast.title = `${failed.length} of ${targets.length} failed`;
+      toast.message = failed.join(", ");
     }
-  };
+  }
+
+  const retry = (
+    <ActionPanel>
+      <Action title="Retry" icon={Icon.ArrowClockwise} onAction={revalidate} />
+    </ActionPanel>
+  );
 
   if (error) {
     return (
-      <List searchBarPlaceholder="Search running applications...">
+      <List>
         <List.EmptyView
           icon={Icon.ExclamationMark}
-          title="Failed to Load Applications"
-          description={error.message || "Please ensure accessibility permissions are granted in System Preferences"}
-          actions={
-            <ActionPanel>
-              <Action
-                title="Retry"
-                onAction={() => {
-                  appCache = null;
-                  revalidate();
-                }}
-                icon={Icon.ArrowClockwise}
-              />
-            </ActionPanel>
-          }
-        />
-      </List>
-    );
-  }
-
-  if (isLoading) {
-    return <List isLoading={true} searchBarPlaceholder="Search running applications..." />;
-  }
-
-  if (apps.length === 0) {
-    return (
-      <List searchBarPlaceholder="Search running applications...">
-        <List.EmptyView
-          icon={Icon.ComputerChip}
-          title="No Applications Running"
-          description="No visible GUI applications are currently running on your Mac"
-          actions={
-            <ActionPanel>
-              <Action
-                title="Refresh App List"
-                icon={Icon.ArrowClockwise}
-                onAction={() => {
-                  appCache = null;
-                  revalidate();
-                }}
-              />
-            </ActionPanel>
-          }
+          title="Couldn't load running apps"
+          description={error.message}
+          actions={retry}
         />
       </List>
     );
   }
 
   return (
-    <List isLoading={isLoading} searchBarPlaceholder="Search running applications..." isShowingDetail={false}>
+    <List isLoading={isLoading} searchBarPlaceholder="Filter running apps…">
+      <List.EmptyView
+        icon={Icon.AppWindowGrid3x3}
+        title="Nothing to quit"
+        description="No other apps are open."
+        actions={retry}
+      />
       {apps.map((app) => {
-        const isSelected = selected.has(app.uniqueId);
-
+        const isSelected = selected.has(app.bundleId);
+        // Return quits the highlighted app, or the whole selection when one exists.
+        const targets = selected.size > 0 ? selectedApps : [app];
         return (
           <List.Item
-            key={app.uniqueId}
-            icon={{ fileIcon: app.path || Icon.Desktop }}
+            key={app.bundleId}
+            icon={{ fileIcon: app.path }}
             title={app.name}
-            subtitle={app.isWebApp ? "Web App" : undefined}
-            accessories={
-              isSelected
-                ? [{ icon: Icon.CheckCircle, tooltip: "Selected for quitting" }]
-                : [{ icon: Icon.Circle, tooltip: "Not selected" }]
-            }
+            keywords={[app.bundleId]}
+            accessories={isSelected ? [{ icon: Icon.CheckCircle, tooltip: "Selected" }] : []}
             actions={
               <ActionPanel>
                 <Action
-                  title={isSelected ? "Deselect App" : "Select App"}
-                  icon={isSelected ? Icon.Circle : Icon.CheckCircle}
-                  shortcut={{ modifiers: [], key: "space" }}
-                  onAction={() => toggleSelection(app.uniqueId)}
+                  title={selected.size > 0 ? `Quit ${plural(targets.length)}` : "Quit"}
+                  icon={Icon.XMarkCircle}
+                  onAction={() => quitMany(targets, "Quit", quitApp)}
                 />
                 <Action
-                  title="Quit Selected Apps"
-                  icon={Icon.XMarkCircle}
-                  style={Action.Style.Destructive}
-                  shortcut={{ modifiers: ["cmd"], key: "return" }}
-                  onAction={quitSelectedApps}
+                  title={isSelected ? "Deselect" : "Select"}
+                  icon={isSelected ? Icon.Circle : Icon.CheckCircle}
+                  shortcut={{ modifiers: [], key: "space" }}
+                  onAction={() => toggle(app.bundleId)}
                 />
-                <ActionPanel.Section>
+                <ActionPanel.Section title="Bulk">
                   <Action
-                    title="Select All Apps"
-                    icon={Icon.CheckCircle}
-                    shortcut={{ modifiers: ["cmd"], key: "s" }}
+                    title="Quit All Except Selected"
+                    icon={Icon.XMarkCircleFilled}
+                    shortcut={{ modifiers: ["cmd", "shift"], key: "return" }}
                     onAction={() => {
-                      const allIds = new Set(apps.map((app) => app.uniqueId));
-                      setSelected(allIds);
+                      const keep = selected.size > 0 ? selected : new Set([app.bundleId]);
+                      return quitMany(
+                        apps.filter((a) => !keep.has(a.bundleId)),
+                        "Quit",
+                        quitApp,
+                      );
                     }}
                   />
                   <Action
-                    title="Deselect All Apps"
+                    title="Select All"
+                    icon={Icon.CheckCircle}
+                    shortcut={{ modifiers: ["cmd"], key: "a" }}
+                    onAction={() => setSelected(new Set(apps.map((a) => a.bundleId)))}
+                  />
+                  <Action
+                    title="Clear Selection"
                     icon={Icon.Circle}
-                    shortcut={{ modifiers: ["cmd", "shift"], key: "s" }}
+                    shortcut={{ modifiers: ["cmd", "shift"], key: "a" }}
                     onAction={() => setSelected(new Set())}
+                  />
+                </ActionPanel.Section>
+                <ActionPanel.Section title="This App">
+                  <Action
+                    title="Hide"
+                    icon={Icon.EyeDisabled}
+                    shortcut={{ modifiers: ["cmd"], key: "h" }}
+                    onAction={() => quitMany([app], "Hide", hideApp)}
+                  />
+                  <Action
+                    title="Force Quit"
+                    icon={Icon.Warning}
+                    style={Action.Style.Destructive}
+                    shortcut={{ modifiers: ["cmd", "opt"], key: "q" }}
+                    onAction={() => quitMany([app], "Force quit", forceQuitApp)}
+                  />
+                  <Action.ShowInFinder path={app.path} />
+                  <Action.CopyToClipboard
+                    title="Copy Bundle ID"
+                    content={app.bundleId}
+                    shortcut={Keyboard.Shortcut.Common.Copy}
                   />
                 </ActionPanel.Section>
                 <ActionPanel.Section>
                   <Action
-                    title="Refresh App List"
+                    title="Refresh"
                     icon={Icon.ArrowClockwise}
                     shortcut={{ modifiers: ["cmd"], key: "r" }}
-                    onAction={() => {
-                      appCache = null;
-                      revalidate();
-                    }}
+                    onAction={revalidate}
                   />
                 </ActionPanel.Section>
               </ActionPanel>
